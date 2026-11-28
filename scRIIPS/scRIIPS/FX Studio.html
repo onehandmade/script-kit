@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>FX Studio</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#cfe;font:12px monospace;overflow:hidden}
+canvas{position:fixed;inset:0;width:100vw;height:100vh;object-fit:contain}
+#ui{position:fixed;top:8px;left:8px;bottom:8px;width:340px;overflow:auto;background:#000c;border:1px solid #0ff4;padding:8px;box-sizing:border-box}
+#ui.hide{display:none}
+h4{margin:10px 0 4px;color:#0ff}
+select,button,input,textarea{background:#111;color:#cfe;border:1px solid #0ff4;font:inherit;max-width:100%}
+button{cursor:pointer;padding:3px 8px;margin:2px 2px 2px 0}button:hover{background:#033}
+textarea{width:100%;height:150px;box-sizing:border-box}
+.fx{border-top:1px solid #0ff2;padding:3px 0}
+.fx label.n{color:#fff}
+.row{display:grid;grid-template-columns:100px 1fr 40px;align-items:center;gap:6px;margin:2px 0}.row span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.row input{min-width:0;width:100%}.row em{font-style:normal;text-align:right}.row select{min-width:0;width:100%}summary{cursor:pointer;color:#cfe;background:#111;border:1px solid #0ff4;padding:2px 10px;margin:3px 0;display:inline-block;list-style:none;user-select:none}summary::-webkit-details-marker{display:none}summary::before{content:"\25B8  "}details[open]>summary::before{content:"\25BE  "}summary:hover{background:#033}
+#err{color:#f55;white-space:pre-wrap}
+</style></head><body>
+<canvas id="gl"></canvas><canvas id="ov"></canvas>
+<div id="ui">
+<b>FX STUDIO</b> &nbsp;<small>H panel, C next cam, 0 all off</small>
+<h4>Source</h4>
+<select id="src"></select> <button id="go">Start</button> <button id="nxt">Next cam (C)</button>
+<details id="camset"><summary>camera settings</summary>
+<div class="row"><span>Resolution</span><select id="res"><option value="640x480">640x480</option><option value="1280x720">1280x720</option><option value="1920x1080">1920x1080</option></select><em></em></div>
+<div class="row"><span>Frame rate</span><select id="fps"><option value="0">Auto</option><option value="15">15</option><option value="24">24</option><option value="30">30</option><option value="60">60</option></select><em></em></div>
+<div><label><input type="checkbox" id="mir"> Mirror image</label></div>
+<div><label><input type="checkbox" id="astart"> Start camera when the page opens</label></div>
+<div><label><input type="checkbox" id="remember"> Remember the last camera</label></div>
+<small>Resolution and frame rate apply when you press Start. The camera uses the closest it supports.</small>
+</details>
+<div><label><input type="checkbox" id="trk"> Eye tracking (MediaPipe)</label></div>
+<details id="trkset"><summary>tracking settings</summary></details>
+<div><button id="place">Place eyes</button> <button id="fromtrk">Copy from tracking</button> <button id="rsteyes">Reset eyes</button></div>
+<small id="placehint"></small>
+<div class="row"><span>Volume</span><input type="range" id="vol" min="0" max="1" step=".01" value=".5"></div>
+<button id="burst">Burst (Space)</button>
+<div id="st"></div>
+<h4>Effects (top = first, keys 1-9 toggle)</h4>
+<div id="list"></div>
+<h4>Presets (sliders + eye positions)</h4>
+<select id="pre"></select> <button id="preload">Load</button> <button id="predel">Delete</button><br>
+<input id="prename" placeholder="preset name"> <button id="presave">Save</button><br>
+<button id="preexp">Export file</button> <button id="preimp">Import file</button><input type="file" id="prefile" accept=".json" hidden>
+<div><label><input type="checkbox" id="remset" checked> Remember settings between sessions</label></div>
+<h4>New effect (live GLSL)</h4>
+<input id="cname" placeholder="name" value="My effect">
+<textarea id="code" spellcheck="false"></textarea>
+<button id="add">Add / update</button>
+<div id="err"></div>
+<small>Every <code>uniform float u_name;</code> you declare becomes a slider (0..1). Available: uTex, uRes, uTime, uBurst, uEL, uER (eye centers), uES (eye size), h(float), h2(vec2), hue(float 0..1). Saved in this browser.</small>
+<details id="about"><summary>about</summary>
+<div><b>FX Studio</b><br>Made by Dani.<br>I am mobility-impaired (in Hungarian: mozg&aacute;ss&eacute;r&uuml;lt), and I build game-accessibility tools where game companies don't.<br>Written with the help of an AI (Claude). It may contain bugs.</div>
+</details>
+</div>
+<script src="fx_effects.js"></script>
+<script src="fx_presets.js"></script>
+<script>
+/* ====== HOW TO ADD AN EFFECT IN CODE ======
+   Push an object to EFFECTS:
+   { id, name, on:false,
+     params:[{k:'amount',l:'Amount',min:0,max:1,v:.5}],   // each becomes uniform float u_amount
+     code:'vec4 fx(vec2 uv){ return texture2D(uTex,uv); }', // GLSL, uv: 0..1, top-left origin
+     overlay:(ctx,w,h,t,P,burst)=>{},   // optional 2D drawing on top (text, REC marks...)
+     sound:(S,P)=>{ S.beep(440,.1,'square',.15); S.noise(.2,.2); } // optional, fires on Burst
+   }
+   ========================================== */
+const $=s=>document.querySelector(s);
+const HDR='precision highp float;varying vec2 vUv;uniform sampler2D uTex;uniform vec2 uRes,uEL,uER;uniform float uTime,uBurst,uES;'+
+ 'float h(float n){return fract(sin(n*12.9898)*43758.5453);}float h2(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}'+
+ 'vec3 hue(float x){return clamp(abs(mod(x*6.+vec3(0.,4.,2.),6.)-3.)-1.,0.,1.);}';
+const VS='attribute vec2 p;varying vec2 vUv;uniform float uF,uM;void main(){vUv=vec2(mix(p.x*.5+.5,.5-p.x*.5,uM),.5-p.y*.5);gl_Position=vec4(p.x,p.y*uF,0.,1.);}';
+const EFFECTS=[
+{id:'cam',name:'Camcorder',on:false,params:[{k:'amount',l:'Bleed',min:0,max:1,v:.5},{k:'noise',l:'Noise',min:0,max:1,v:.5},{k:'vignette',l:'Vignette',min:0,max:1,v:.6}],
+code:`vec4 fx(vec2 uv){vec2 px=1./uRes;uv.y+=(h(floor(uTime*30.))-.5)*.002*u_amount;
+vec3 c=vec3(texture2D(uTex,uv+vec2(px.x*3.*u_amount,0.)).r,texture2D(uTex,uv).g,texture2D(uTex,uv-vec2(px.x*3.*u_amount,0.)).b);
+c=(c*2.+texture2D(uTex,uv+px*vec2(2.,0.)).rgb+texture2D(uTex,uv-px*vec2(2.,0.)).rgb)/4.;
+float l=dot(c,vec3(.299,.587,.114));c=mix(vec3(l),c,.7)*vec3(1.05,1.,.9);
+c+=(h2(uv*uRes+uTime)-.5)*.16*u_noise;c*=.93+.07*sin(uv.y*uRes.y*3.14159);
+c*=1.-u_vignette*pow(length(uv-.5)*1.4,2.);return vec4(c,1.);}`,
+overlay:(o,w,h,t)=>{const u=h/720;o.font=`${28*u}px monospace`;o.shadowColor='#000';o.shadowBlur=4*u;
+ if(Math.floor(t*1.2)%2==0){o.fillStyle='#f22';o.beginPath();o.arc(60*u,52*u,10*u,0,7);o.fill();}
+ o.fillStyle='#fff';o.fillText('REC',80*u,62*u);o.fillText('SP',w-90*u,62*u);const d=new Date();
+ o.fillText(d.toLocaleTimeString('en-US'),40*u,h-70*u);
+ o.fillText(d.toLocaleDateString('en-US',{month:'short',day:'2-digit',year:'numeric'}).toUpperCase(),40*u,h-36*u);}},
+{id:'eyes',name:'Cyberpsychosis eye shake',on:false,params:[{k:'shake',l:'Shake',min:0,max:1,v:.6},{k:'rate',l:'Twitch rate',min:4,max:60,v:24},{k:'split',l:'RGB split',min:0,max:1,v:.3},{k:'zoom',l:'Pupil zoom',min:0,max:1,v:.2},{k:'glow',l:'Iris glow',min:0,max:1,v:.4},{k:'hue',l:'Glow color',min:0,max:1,v:0},{k:'tint',l:'Eye tint',min:0,max:1,v:.3},{k:'flicker',l:'Eye flicker',min:0,max:1,v:.2},{k:'scale',l:'Tracked size',min:.3,max:3,v:1},{k:'lx',l:'Eye L x',min:0,max:1,v:.4},{k:'ly',l:'Eye L y',min:0,max:1,v:.42},{k:'rx',l:'Eye R x',min:0,max:1,v:.6},{k:'ry',l:'Eye R y',min:0,max:1,v:.42},{k:'size',l:'Manual size',min:.01,max:.2,v:.06}],
+code:`vec4 fx(vec2 uv){float a=uRes.x/uRes.y;float t=floor(uTime*u_rate);
+vec2 j=vec2(h(t)-.5,h(t+7.)-.5)*u_shake*.05*(1.+uBurst*2.);
+float dl=length((uv-uEL)*vec2(a,1.)),dr=length((uv-uER)*vec2(a,1.));
+float ml=1.-smoothstep(uES*.6,uES,dl),mr=1.-smoothstep(uES*.6,uES,dr);float m=max(ml,mr);
+vec2 c=dl<dr?uEL:uER;vec2 s=uv+j*m;s=mix(s,c+(s-c)*(1.-u_zoom*.5),m);
+float sp=u_split*.02*m;
+vec3 col=vec3(texture2D(uTex,s+vec2(sp,0.)).r,texture2D(uTex,s).g,texture2D(uTex,s-vec2(sp,0.)).b);
+float dm=min(dl,dr);float ring=smoothstep(uES*.2,uES*.55,dm)*(1.-smoothstep(uES*.55,uES*.9,dm));
+col=mix(col,col*(.4+hue(u_hue)),m*u_tint);
+col+=hue(u_hue)*ring*u_glow*(.6+.4*h(t+3.));
+col*=1.-step(1.-u_flicker*.3,h(t*1.3+9.))*m*.85;
+return vec4(col,1.);}`},
+{id:'psy',name:'Cyber Psychovision',on:false,params:[{k:'intensity',l:'Intensity',min:0,max:1,v:.5},{k:'rate',l:'Glitch rate',min:2,max:40,v:12},{k:'tear',l:'Band tear',min:0,max:1,v:.5},{k:'split',l:'RGB split',min:0,max:1,v:.5},{k:'flash',l:'Color flash',min:0,max:1,v:.6},{k:'invert',l:'Invert flicker',min:0,max:1,v:.2},{k:'scan',l:'Scanlines',min:0,max:1,v:.5},{k:'hue',l:'Color',min:0,max:1,v:0},{k:'text',l:'Overload text',min:0,max:1,v:.7}],
+code:`vec4 fx(vec2 uv){float b=u_intensity+uBurst;float t=floor(uTime*u_rate);
+float band=floor(uv.y*mix(8.,24.,h(t)));float on=step(.85-.3*b,h(band+t*3.1));
+uv.x+=on*(h(band+t)-.5)*.3*u_tear*b;float sp=.02*u_split*b*(1.+on*3.);
+vec3 c=vec3(texture2D(uTex,uv+vec2(sp,0.)).r,texture2D(uTex,uv).g,texture2D(uTex,uv-vec2(sp,0.)).b);
+float fl=step(.93,h(t*1.7))*b;c=mix(c,hue(u_hue)*dot(c,vec3(.33))*2.,fl*u_flash);
+float iv=step(1.-.1*u_invert*b,h(t*2.3+5.));c=mix(c,1.-c,iv);
+c+=vec3(0.,.05,.08)*sin(uv.y*uRes.y*1.5+uTime*20.)*b*u_scan*2.;return vec4(c,1.);}`,
+overlay:(o,w,h,t,P,b)=>{const k=P.intensity+b,u=h/720,s=Math.floor(t*P.rate*.67);
+ const r=n=>{const x=Math.sin(n*127.1+s*311.7)*43758.5;return x-Math.floor(x)};
+ const L=['SYSTEM OVERLOAD','CYBERPSYCHOSIS DETECTED','NEURAL LINK UNSTABLE','ERROR 0xC0DE','HUMANITY: 12%','WARNING','CORTEX OVERHEAT','SANDEVISTAN FAILURE','REBOOT?','CONNECTION LOST'];
+ const c1=`hsl(${P.hue*360} 100% 55%)`,c2=`hsl(${(P.hue*360+180)%360} 100% 55%)`;
+ for(let i=0;i<6;i++){if(r(i)<k*P.text*.7){o.font=`bold ${(24+r(i+9)*30)*u}px monospace`;
+  const tx=L[Math.floor(r(i+20)*L.length)],x=r(i+40)*w*.55,y=(.15+r(i+60)*.7)*h;
+  o.globalAlpha=.85;o.fillStyle=c2;o.fillText(tx,x-3*u,y);o.fillStyle=c1;o.fillText(tx,x+3*u,y);}}
+ o.globalAlpha=1;if(b>.3){o.fillStyle=`hsla(${P.hue*360},100%,50%,${b*.25})`;o.fillRect(0,0,w,h);}},
+sound:S=>{S.noise(.3,.25);S.beep(880,.08,'sawtooth',.12);setTimeout(()=>S.beep(440,.15,'square',.12),90);setTimeout(()=>S.beep(220,.25,'sawtooth',.12),200);}}
+];
+const IDENT={params:[],code:'vec4 fx(vec2 uv){return texture2D(uTex,uv);}'};
+
+/* ---- GL ---- */
+const cv=$('#gl'),ov=$('#ov'),gl=cv.getContext('webgl'),o2=ov.getContext('2d'),vid=document.createElement('video');
+vid.muted=true;vid.playsInline=true;
+const quad=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,quad);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+function sh(t,s){const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(x));return x}
+function prog(e){if(e.pr)return e.pr;
+ const decl=e.params.filter(p=>!e.code.includes('uniform float u_'+p.k)).map(p=>`uniform float u_${p.k};`).join('');
+ const pr=gl.createProgram();gl.attachShader(pr,sh(gl.VERTEX_SHADER,VS));
+ gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,HDR+decl+e.code+'\nvoid main(){gl_FragColor=fx(vUv);}'));
+ gl.bindAttribLocation(pr,0,'p');gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(pr));
+ e.loc={};return e.pr=pr}
+function mkTex(w,h,data){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+ if(!data)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);return t}
+const vtex=mkTex(1,1);let fbo=[],W=0,H=0;
+function resize(w,h){W=cv.width=ov.width=w;H=cv.height=ov.height=h;
+ fbo=[0,1].map(()=>{const t=mkTex(w,h),f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);return{t,f}})}
+const PV=e=>Object.fromEntries(e.params.map(p=>[p.k,p.v]));
+let eyes=null,bv=0;
+function draw(e,tex,target,flip,t,mir){const pr=prog(e);gl.useProgram(pr);
+ const U=n=>e.loc[n]??(e.loc[n]=gl.getUniformLocation(pr,n));
+ gl.bindFramebuffer(gl.FRAMEBUFFER,target);gl.viewport(0,0,W,H);
+ gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(U('uTex'),0);
+ gl.uniform2f(U('uRes'),W,H);gl.uniform1f(U('uTime'),t);gl.uniform1f(U('uBurst'),bv);gl.uniform1f(U('uF'),flip);gl.uniform1f(U('uM'),mir?1:0);
+ const ep=PV(EFFECTS[1]),a=W/H;
+ const E=eyes&&!placing?{lx:eyes.lx,ly:eyes.ly,rx:eyes.rx,ry:eyes.ry,s:eyes.s*ep.scale}:{lx:ep.lx,ly:ep.ly,rx:ep.rx,ry:ep.ry,s:ep.size};
+ gl.uniform2f(U('uEL'),E.lx,E.ly);gl.uniform2f(U('uER'),E.rx,E.ry);gl.uniform1f(U('uES'),E.s);
+ for(const p of e.params)gl.uniform1f(U('u_'+p.k),p.v);
+ gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+
+/* ---- audio ---- */
+let AC,MG;
+function ac(){if(!AC){AC=new AudioContext();MG=AC.createGain();MG.gain.value=+$('#vol').value;MG.connect(AC.destination)}if(AC.state=='suspended')AC.resume();return AC}
+$('#vol').oninput=e=>{if(MG)MG.gain.value=+e.target.value};
+const S={beep(f,d=.1,type='square',v=.15){const c=ac(),o=c.createOscillator(),g=c.createGain();o.type=type;o.frequency.value=f;
+ g.gain.setValueAtTime(v,c.currentTime);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+d);o.connect(g);g.connect(MG);o.start();o.stop(c.currentTime+d)},
+ noise(d=.2,v=.2){const c=ac(),b=c.createBuffer(1,c.sampleRate*d,c.sampleRate),a=b.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1;
+ const s=c.createBufferSource(),g=c.createGain();s.buffer=b;g.gain.setValueAtTime(v,c.currentTime);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+d);s.connect(g);g.connect(MG);s.start()}};
+function burst(){bv=1;for(const e of EFFECTS)if(e.on&&e.sound)try{e.sound(S,PV(e))}catch(x){}}
+$('#burst').onclick=burst;
+
+/* ---- eye tracking ---- */
+const TRK={smooth:{l:'Smoothing',min:0,max:.95,v:.4},offx:{l:'Offset X',min:-.1,max:.1,v:0},offy:{l:'Offset Y',min:-.1,max:.1,v:0},
+ detect:{l:'Detect conf.',min:.1,max:.9,v:.5},track:{l:'Track conf.',min:.1,max:.9,v:.5},hold:{l:'Hold (s)',min:0,max:3,v:.5}};
+try{const sv=JSON.parse(localStorage.fx_trk||'{}');for(const k in TRK)if(typeof sv[k]=='number')TRK[k].v=sv[k]}catch(x){}
+let lm=null,lastSeen=0;
+function trkOpts(){if(lm)try{lm.setOptions({minFaceDetectionConfidence:TRK.detect.v,minFacePresenceConfidence:TRK.detect.v,minTrackingConfidence:TRK.track.v})}catch(e){}}
+(function(){const det=$('#trkset');for(const k in TRK){const p=TRK[k];p.d=p.v;const r=document.createElement('div');r.className='row';
+ r.innerHTML=`<span title="${p.l} (double-click the slider to reset)">${p.l}</span><input type="range" min="${p.min}" max="${p.max}" step="any" value="${p.v}"><em>${(+p.v).toFixed(2)}</em>`;
+ const inp=r.querySelector('input'),val=r.querySelector('em');p.inp=inp;p.val=val;
+ const set=v=>{p.v=v;val.textContent=v.toFixed(2);if(k=='detect'||k=='track')trkOpts();
+  try{localStorage.fx_trk=JSON.stringify(Object.fromEntries(Object.keys(TRK).map(q=>[q,TRK[q].v])))}catch(x){}};
+ inp.oninput=()=>set(+inp.value);inp.ondblclick=()=>{inp.value=p.d;set(p.d)};det.appendChild(r)}
+ det.insertAdjacentHTML('beforeend','<small>Smoothing steadies jitter. Offset nudges the effect position. Confidence: lower tracks more easily but may jump, higher is steadier. Hold: keep the last position this long when the face is lost.</small>')})();
+async function startTrack(){try{$('#st').textContent='Loading eye tracker...';
+ const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+ const {FaceLandmarker,FilesetResolver}=await import(V+'/+esm');
+ const fs=await FilesetResolver.forVisionTasks(V+'/wasm');
+ lm=await FaceLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numFaces:1,minFaceDetectionConfidence:TRK.detect.v,minFacePresenceConfidence:TRK.detect.v,minTrackingConfidence:TRK.track.v});
+ $('#st').textContent='Eye tracker ready'}catch(e){$('#st').textContent='Eye tracking failed: '+e.message;$('#trk').checked=false;lm=null}}
+$('#trk').onchange=e=>{if(e.target.checked){if(!lm)startTrack()}else{lm=null;eyes=null}};
+let lastT=-1;
+function track(){if(!lm||vid.currentTime==lastT)return;lastT=vid.currentTime;
+ try{const now=performance.now(),r=lm.detectForVideo(vid,now),p=r.faceLandmarks&&r.faceLandmarks[0];
+  if(p&&p[473]){const X=a=>CAM.mirror?1-a:a,n={lx:X(p[468].x)+TRK.offx.v,ly:p[468].y+TRK.offy.v,rx:X(p[473].x)+TRK.offx.v,ry:p[473].y+TRK.offy.v,
+    s:Math.hypot(p[33].x-p[133].x,p[33].y-p[133].y)*W/H*.8},k=TRK.smooth.v,m=(a,b)=>a+(b-a)*(1-k);
+   eyes=eyes?{lx:m(eyes.lx,n.lx),ly:m(eyes.ly,n.ly),rx:m(eyes.rx,n.rx),ry:m(eyes.ry,n.ry),s:m(eyes.s,n.s)}:n;lastSeen=now}
+  else if(now-lastSeen>TRK.hold.v*1000)eyes=null}catch(e){}}
+
+/* ---- source ---- */
+const QP=new URLSearchParams(location.search);
+const CAM={res:'1280x720',fps:'0',mirror:false,astart:false,remember:true,last:'',lastLabel:''};
+try{Object.assign(CAM,JSON.parse(localStorage.fx_cam||'{}'))}catch(x){}
+if(QP.get('res'))CAM.res=QP.get('res');if(QP.get('fps'))CAM.fps=QP.get('fps');if(QP.has('mirror'))CAM.mirror=QP.get('mirror')=='1';
+let camPref=QP.get('cam')||'';
+function saveCam(){try{localStorage.fx_cam=JSON.stringify(CAM)}catch(x){}}
+$('#res').value=CAM.res;$('#fps').value=CAM.fps;$('#mir').checked=CAM.mirror;$('#astart').checked=CAM.astart;$('#remember').checked=CAM.remember;
+$('#res').onchange=e=>{CAM.res=e.target.value;saveCam()};$('#fps').onchange=e=>{CAM.fps=e.target.value;saveCam()};
+$('#mir').onchange=e=>{CAM.mirror=e.target.checked;saveCam()};$('#astart').onchange=e=>{CAM.astart=e.target.checked;saveCam()};
+$('#remember').onchange=e=>{CAM.remember=e.target.checked;saveCam()};
+document.querySelectorAll('select').forEach(s=>s.addEventListener('change',()=>s.blur()));
+async function listCams(){try{const d=(await navigator.mediaDevices.enumerateDevices()).filter(x=>x.kind=='videoinput');
+ const s=$('#src'),cur=s.value;s.innerHTML='';d.forEach((x,i)=>s.add(new Option(x.label||'Camera '+(i+1),x.deviceId)));s.add(new Option('Screen / window capture','screen'));
+ let pick=cur?[...s.options].find(o=>o.value==cur):null;
+ if(!pick&&CAM.remember)pick=[...s.options].find(o=>o.value&&o.value==CAM.last)||[...s.options].find(o=>CAM.lastLabel&&o.text==CAM.lastLabel);
+ if(pick)s.value=pick.value}catch(e){}}
+async function start(){try{if(vid.srcObject)vid.srcObject.getTracks().forEach(t=>t.stop());
+ const md=navigator.mediaDevices;let v=$('#src').value,note='';
+ if(!camPref&&!v&&CAM.remember&&CAM.lastLabel)camPref=CAM.lastLabel;
+ if(camPref&&v!='screen'){ /* choose a camera by part of its name; labels are only known after permission */
+  const t=await md.getUserMedia({video:true});t.getTracks().forEach(x=>x.stop());await listCams();
+  const o=[...$('#src').options].find(o=>o.value!='screen'&&o.text.toLowerCase().includes(camPref.toLowerCase()));
+  if(o){$('#src').value=o.value;v=o.value}else note=' (no camera named "'+camPref+'", used the default)';camPref=''}
+ const [rw,rh]=(CAM.res||'1280x720').split('x').map(Number);
+ const vc={width:{ideal:rw||1280},height:{ideal:rh||720}};if(+CAM.fps)vc.frameRate={ideal:+CAM.fps};
+ if(v&&v!='screen')vc.deviceId={exact:v};
+ let st;
+ if(v=='screen')st=await md.getDisplayMedia({video:true});
+ else try{st=await md.getUserMedia({video:vc})}catch(e){if(e.name!='OverconstrainedError')throw e;
+  st=await md.getUserMedia({video:v?{deviceId:{exact:v}}:true});note=' (camera could not do that resolution or frame rate, used its default)'}
+ vid.srcObject=st;await vid.play();await listCams();
+ const tr=st.getVideoTracks()[0],se=tr.getSettings();
+ if(v!='screen'){$('#src').value=v||se.deviceId||$('#src').value;if(CAM.remember){CAM.last=$('#src').value;CAM.lastLabel=tr.label;saveCam()}}
+ $('#st').textContent=vid.videoWidth+'x'+vid.videoHeight+(se.frameRate?' @ '+Math.round(se.frameRate)+' fps':'')+(CAM.mirror?', mirrored':'')+note}
+ catch(e){$('#st').textContent='Source error: '+e.message}}
+function nextCam(){const s=$('#src');let i=s.selectedIndex;
+ for(let k=0;k<s.options.length;k++){i=(i+1)%s.options.length;if(s.options[i].value!='screen')break}
+ if(i!=s.selectedIndex&&s.options[i].value!='screen'){s.selectedIndex=i;start()}}
+$('#go').onclick=start;$('#nxt').onclick=nextCam;listCams();
+
+/* ---- placing the eyes by hand ---- */
+let placing=false,drag=null;
+const clamp01=v=>Math.min(1,Math.max(0,v));
+function setP(k,v){const p=EFFECTS[1].params.find(q=>q.k==k);if(!p)return;p.v=Math.min(p.max,Math.max(p.min,v));
+ if(p.inp){p.inp.value=p.v;p.val.textContent=p.v.toFixed(2)}}
+function ovPos(ev){const r=ov.getBoundingClientRect(),sc=Math.min(r.width/W,r.height/H),dw=W*sc,dh=H*sc,
+ ox=r.left+(r.width-dw)/2,oy=r.top+(r.height-dh)/2;return{x:(ev.clientX-ox)/dw,y:(ev.clientY-oy)/dh}}
+function setPlacing(on){placing=on;drag=null;ov.style.pointerEvents=on?'auto':'none';ov.style.cursor=on?'crosshair':'';
+ $('#place').textContent=on?'Done placing':'Place eyes';
+ $('#placehint').textContent=on?'Drag an eye circle to move it. Shift+drag moves both. Mouse wheel changes the size. Press Done placing when finished.':''}
+$('#place').onclick=()=>setPlacing(!placing);
+ov.addEventListener('pointerdown',ev=>{if(!placing||!W)return;const m=ovPos(ev),ep=PV(EFFECTS[1]),a=W/H;
+ const d=k=>Math.hypot((m.x-ep[k+'x'])*a,m.y-ep[k+'y']);
+ drag={who:d('l')<=d('r')?'l':'r',both:ev.shiftKey,ox:m.x,oy:m.y,s:ep};try{ov.setPointerCapture(ev.pointerId)}catch(x){}});
+ov.addEventListener('pointermove',ev=>{if(!drag)return;const m=ovPos(ev),dx=m.x-drag.ox,dy=m.y-drag.oy,s=drag.s;
+ for(const k of drag.both?['l','r']:[drag.who]){setP(k+'x',clamp01(s[k+'x']+dx));setP(k+'y',clamp01(s[k+'y']+dy))}});
+ov.addEventListener('pointerup',()=>{drag=null});
+ov.addEventListener('wheel',ev=>{if(!placing)return;ev.preventDefault();const p=EFFECTS[1].params.find(q=>q.k=='size');
+ setP('size',p.v*(ev.deltaY<0?1.08:.92))},{passive:false});
+$('#fromtrk').onclick=()=>{if(!eyes){$('#st').textContent='No face tracked right now. Turn on Eye tracking and look at the camera.';return}
+ const ep=PV(EFFECTS[1]);setP('lx',eyes.lx);setP('ly',eyes.ly);setP('rx',eyes.rx);setP('ry',eyes.ry);setP('size',eyes.s*ep.scale)};
+$('#rsteyes').onclick=()=>EFFECTS[1].params.filter(p=>['lx','ly','rx','ry','size'].includes(p.k)).forEach(p=>setP(p.k,p.d));
+function drawPlace(){const ep=PV(EFFECTS[1]);o2.save();
+ [['l','L'],['r','R']].forEach(([k,n])=>{const x=ep[k+'x']*W,y=ep[k+'y']*H,R=ep.size*H;
+  o2.lineWidth=Math.max(2,H/360);o2.strokeStyle='#0ff';o2.beginPath();o2.arc(x,y,R,0,7);o2.stroke();
+  o2.setLineDash([6,6]);o2.beginPath();o2.arc(x,y,R*.6,0,7);o2.stroke();o2.setLineDash([]);
+  o2.beginPath();o2.moveTo(x-R*.25,y);o2.lineTo(x+R*.25,y);o2.moveTo(x,y-R*.25);o2.lineTo(x,y+R*.25);o2.stroke();
+  o2.fillStyle='#0ff';o2.font=Math.max(14,H/36)+'px monospace';o2.fillText(n,x+R+6,y-R*.2)});o2.restore()}
+
+/* ---- loop ---- */
+function frame(ms){requestAnimationFrame(frame);if(vid.readyState<2)return;const t=ms/1000;
+ if(vid.videoWidth!=W||vid.videoHeight!=H)resize(vid.videoWidth,vid.videoHeight);
+ gl.bindTexture(gl.TEXTURE_2D,vtex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,vid);
+ track();bv*=.93;if(bv<.01)bv=0;
+ const ch=EFFECTS.filter(e=>e.on).concat([]);if(!ch.length)ch.push(IDENT);
+ let tex=vtex;
+ try{ch.forEach((e,i)=>{const last=i==ch.length-1;draw(e,tex,last?null:fbo[i%2].f,last?1:-1,t,i==0&&CAM.mirror);if(!last)tex=fbo[i%2].t})}catch(x){$('#err').textContent=x.message;
+  const bad=ch.find(e=>e.custom);if(bad){bad.on=false;bad.pr=null;ui()}}
+ o2.clearRect(0,0,W,H);for(const e of ch)if(e.overlay){o2.save();try{e.overlay(o2,W,H,t,PV(e),bv)}catch(x){}o2.restore()}
+ if(placing)drawPlace()}
+requestAnimationFrame(frame);
+
+/* ---- ui ---- */
+function ui(){const L=$('#list');L.innerHTML='';EFFECTS.forEach((e,i)=>{const d=document.createElement('div');d.className='fx';
+ d.innerHTML=`<label class="n"><input type="checkbox" ${e.on?'checked':''}> ${i<9?i+1+'. ':''}${e.name}</label>${e.custom&&!e.fromFile?' <button>x</button>':''}<details ${e.open?'open':''}><summary>sliders (${e.params.length})</summary></details>`;
+ e.cb=d.querySelector('input');e.cb.onchange=x=>{e.on=x.target.checked};
+ if(e.custom&&!e.fromFile)d.querySelector('button').onclick=()=>{EFFECTS.splice(i,1);saveCustom();ui()};
+ const det=d.querySelector('details');det.ontoggle=()=>{e.open=det.open};
+ for(const p of e.params){if(p.d===undefined)p.d=p.v;const r=document.createElement('div');r.className='row';
+  r.innerHTML=`<span title="${p.l} (double-click the slider to reset)">${p.l}</span><input type="range" min="${p.min}" max="${p.max}" step="any" value="${p.v}"><em>${(+p.v).toFixed(2)}</em>`;
+  const inp=r.querySelector('input'),val=r.querySelector('em');p.inp=inp;p.val=val;
+  inp.oninput=()=>{p.v=+inp.value;val.textContent=p.v.toFixed(2)};
+  inp.ondblclick=()=>{p.v=p.d;inp.value=p.d;val.textContent=(+p.d).toFixed(2)};det.appendChild(r)}
+ L.appendChild(d)})}
+const TPL=`uniform float u_strength;
+vec4 fx(vec2 uv){
+  vec4 c = texture2D(uTex, uv);
+  // available: uTime, uRes, uBurst, uEL, uER, uES, h(), h2(), hue()
+  c.rgb = mix(c.rgb, 1.-c.rgb, u_strength*step(.5, sin(uTime*10.)));
+  return c;
+}`;
+$('#code').value=TPL;
+function addCustom(name,code,on,ff){const params=[...new Set([...code.matchAll(/uniform\s+float\s+u_(\w+)/g)].map(m=>m[1]))].map(k=>({k,l:k,min:0,max:1,v:.5}));
+ const e={id:'c_'+name,name,on,custom:true,fromFile:!!ff,params,code};const i=EFFECTS.findIndex(x=>x.id==e.id);
+ try{prog(e)}catch(x){$('#err').textContent=x.message;return false}
+ $('#err').textContent='';if(i>=0){e.params.forEach(p=>{const q=EFFECTS[i].params.find(z=>z.k==p.k);if(q)p.v=q.v});EFFECTS[i]=e}else EFFECTS.push(e);return true}
+function saveCustom(){try{localStorage.fx_custom=JSON.stringify(EFFECTS.filter(e=>e.custom&&!e.fromFile).map(e=>({name:e.name,code:e.code})))}catch(x){}}
+$('#add').onclick=()=>{if(addCustom($('#cname').value||'Custom',$('#code').value,true)){saveCustom();ui()}};
+try{JSON.parse(localStorage.fx_custom||'[]').forEach(c=>addCustom(c.name,c.code,false))}catch(x){}
+try{(window.FX_CUSTOM||[]).forEach(c=>addCustom(c.name,c.code,false,true))}catch(x){}
+ui();
+/* ---- saving settings and presets ---- */
+const LS={get(k,d){try{return JSON.parse(localStorage[k])}catch(e){return d}},set(k,v){try{localStorage[k]=JSON.stringify(v)}catch(e){}}};
+let PRE=LS.get('fx_presets',{});
+try{const fp=window.FX_PRESETS;if(fp&&typeof fp=='object')for(const k in fp)if(fp[k]&&fp[k].fx)PRE[k]=fp[k]}catch(x){}
+function setPV(p,v){p.v=Math.min(p.max,Math.max(p.min,+v));if(p.inp){p.inp.value=p.v;p.val.textContent=p.v.toFixed(2)}}
+function snap(){return{fx:EFFECTS.map(e=>({id:e.id,on:e.on,p:Object.fromEntries(e.params.map(q=>[q.k,q.v]))})),
+ trk:Object.fromEntries(Object.keys(TRK).map(k=>[k,TRK[k].v]))}}
+function applySnap(d){if(!d)return;(d.fx||[]).forEach(f=>{const e=EFFECTS.find(x=>x.id==f.id);if(!e)return;
+  e.params.forEach(q=>{if(f.p&&typeof f.p[q.k]=='number')setPV(q,f.p[q.k])});
+  if(typeof f.on=='boolean'){e.on=f.on;if(e.cb)e.cb.checked=f.on}});
+ for(const k in TRK)if(d.trk&&typeof d.trk[k]=='number')setPV(TRK[k],d.trk[k]);trkOpts()}
+function refreshPre(sel){const s=$('#pre');s.innerHTML='';Object.keys(PRE).sort().forEach(n=>s.add(new Option(n,n)));if(sel)s.value=sel}
+refreshPre();
+$('#pre').onchange=()=>{$('#prename').value=$('#pre').value};
+$('#presave').onclick=()=>{const n=$('#prename').value.trim();if(!n){$('#st').textContent='Type a name for the preset first.';return}
+ PRE[n]=snap();LS.set('fx_presets',PRE);refreshPre(n);$('#st').textContent='Saved preset "'+n+'"'};
+$('#preload').onclick=()=>{const n=$('#pre').value;if(!PRE[n])return;applySnap(PRE[n]);$('#st').textContent='Loaded preset "'+n+'"'};
+$('#predel').onclick=()=>{const n=$('#pre').value;if(!n||!confirm('Delete preset "'+n+'"?'))return;delete PRE[n];LS.set('fx_presets',PRE);refreshPre();$('#prename').value=''};
+$('#preexp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(PRE,null,1)],{type:'application/json'}));a.download='fx_presets.json';a.click()};
+$('#preimp').onclick=()=>$('#prefile').click();
+function importPresets(txt){try{const o=JSON.parse(txt);let n=0;for(const k in o)if(o[k]&&o[k].fx){PRE[k]=o[k];n++}
+ LS.set('fx_presets',PRE);refreshPre();$('#st').textContent='Imported '+n+' preset(s)'}catch(e){$('#st').textContent='Import failed: '+e.message}}
+$('#prefile').onchange=async e=>{const f=e.target.files[0];if(f)importPresets(await f.text());e.target.value=''};
+let remember=true;try{remember=localStorage.fx_remember!='0'}catch(x){}
+$('#remset').checked=remember;
+$('#remset').onchange=e=>{remember=e.target.checked;try{localStorage.fx_remember=remember?'1':'0'}catch(x){}};
+if(remember)applySnap(LS.get('fx_state',null));
+{const up=QP.get('preset');if(up){if(PRE[up])applySnap(PRE[up]);else $('#st').textContent='Preset "'+up+'" not found'}}
+let lastSnap=JSON.stringify(snap());
+setInterval(()=>{if(!remember)return;const j=JSON.stringify(snap());if(j!=lastSnap){lastSnap=j;LS.set('fx_state',JSON.parse(j))}},1500);
+
+addEventListener('keydown',e=>{const tg=e.target;if((tg.tagName=='TEXTAREA'||tg.tagName=='SELECT'||(tg.tagName=='INPUT'&&/text|number|search/.test(tg.type)))&&e.key!='Escape')return;
+ if(e.key==' '){e.preventDefault();burst()}else if(e.key.toLowerCase()=='h')$('#ui').classList.toggle('hide');
+ else if(e.key.toLowerCase()=='c')nextCam();else if(e.key=='0')EFFECTS.forEach(f=>{f.on=false;if(f.cb)f.cb.checked=false});else if(/^[1-9]$/.test(e.key)&&EFFECTS[e.key-1]){const f=EFFECTS[e.key-1];f.on=!f.on;if(f.cb)f.cb.checked=f.on}});
+if(QP.has('clean'))$('#ui').classList.add('hide');
+if(QP.has('auto')||CAM.astart)start();
+</script></body></html>
