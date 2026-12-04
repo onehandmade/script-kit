@@ -1,78 +1,44 @@
 # scRIIPS
 
-A personal collection of input-automation and accessibility tools, mostly built for one-handed / limited-input play on a handful of PC games, plus a few utility scripts that live in the same folder.
+A personal collection of input-automation and accessibility tools, primarily built for one-handed / limited-input play on Windows PC games.
 
-This repository is currently organized as a wrapper around the active project under `scRIIPS/scRIIPS/`. Most of the working scripts, configs, profiles, and compiled builds are stored there rather than at the repository root.
+## Active project
 
-## Current repository structure
+The working scripts and resources live in:
 
-```text
-script-kit/
-├── README.md
-├── scRIIPS/
-│   └── scRIIPS/
-│       ├── Combo_ReMapper_9_5.ahk
-│       ├── Combo_ReMapper_9_5.exe
-│       ├── OSK_Maker.ahk
-│       ├── README.md
-│       ├── combo_config.ini
-│       ├── combo_remapper_README.md
-│       ├── profiles/
-│       ├── nmh_profiles/
-│       ├── DIS/
-│       ├── pop/
-│       ├── unfinisd/
-│       ├── .vs/
-│       ├── layout.osk
-│       ├── math_osk  5.ahk
-│       ├── krita osk  5.ahk
-│       ├── rpcs3_qte_assist_README.md
-│       └── ...
-│
-└── (top-level repo files are minimal; the active project lives under the nested scRIIPS folder)
-```
+- [`scRIIPS/scRIIPS/`](scRIIPS/scRIIPS/)
 
-## What is active
+That folder contains the current AutoHotkey and AutoIt scripts, profiles, support assets, unfinished experiments, and project documentation.
 
-The real working project is:
+## What's here
 
-- `scRIIPS/scRIIPS/`
+- **Profiles** — saved keyboard and combo profiles
+- **NMH profiles** — No More Heroes-specific profile presets
+- **POP** — Popotan translation and image assets
+- **DIS** — documentation and game-specific helper files
+- **Unfinished builds** — older or experimental scripts kept for reference
+- **Design files** — editor metadata and layout assets
 
-That folder contains the current AutoHotkey/AutoIt scripts, saved profiles, support data, legacy builds, and documentation for the active project set.
+Browse the repository folders above for the latest files. This README intentionally avoids a fixed file list or directory diagram so new uploads do not require README changes.
 
-## Main folders inside the active project
+## Getting started
 
-- `scRIIPS/scRIIPS/profiles/` — saved keybind / combo profile files
-- `scRIIPS/scRIIPS/nmh_profiles/` — NMH-specific profile presets
-- `scRIIPS/scRIIPS/pop/` — Popotan-related translation / image patch assets
-- `scRIIPS/scRIIPS/DIS/` — documentation and game-specific helper files
-- `scRIIPS/scRIIPS/unfinisd/` — older / unfinished script versions and experiments
-- `scRIIPS/scRIIPS/.vs/` — editor metadata, not part of the gameplay tool itself
+Open the [`scRIIPS/scRIIPS/README.md`](scRIIPS/scRIIPS/README.md) file for project-specific setup and usage instructions.
 
-## A few notable tools in the project
+The repository includes scripts, source files, and compiled Windows builds. Most automation scripts are written in AutoHotkey or AutoIt.
 
-- Combo ReMapper — key and mouse remapping / combo scripts
-- OSK Maker — custom on-screen keyboard designer
-- NMH accessibility / profile tools
-- Popotan translation support files
-- Legacy builds kept in `unfinisd/old/` for reference
+## Opening scripts safely
 
-## Quick start
-
-If you are looking for the current active build, start here:
-
-- `scRIIPS/scRIIPS/README.md`
-- `scRIIPS/scRIIPS/Combo_ReMapper_9_5.ahk`
-- `scRIIPS/scRIIPS/OSK_Maker.ahk`
-
-Many scripts are Windows-specific and rely on AutoHotkey / AutoIt. If you want to inspect behavior before running them, open the `.ahk` / `.au3` source files directly in a text editor.
+- Review `.ahk` and `.au3` source files in a text editor before running them.
+- Use Windows Defender or your preferred antivirus to scan downloaded executables before use.
+- Run scripts only if you understand what they do and the permissions they require.
 
 ## Notes
 
 - This repository is primarily a personal utility archive and scripting workspace.
-- Some files are compiled `.exe` builds, some are source scripts, and some are historical or unfinished experiments.
-- The nested `scRIIPS/scRIIPS` folder is the best place to start when looking for the active toolchain.
+- Some files are source scripts, while others are compiled `.exe` builds or historical experiments.
+- Folder contents may change over time; the nested [`scRIIPS/scRIIPS/`](scRIIPS/scRIIPS/) folder is the best place to find the active project.
 
 ## License / sharing
 
-These are personal accessibility tools and are shared freely for modification, reuse, or redistribution within the same spirit as the rest of this collection.
+These personal accessibility tools are shared freely for modification, reuse, and redistribution in the same spirit as the rest of this collection.
